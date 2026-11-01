@@ -31,6 +31,41 @@ benchmark_equity = (
     * (1 + data["benchmark_return"]).cumprod()
 )
 
+prices = pd.read_csv(
+    "data/prices.csv",
+    index_col="Date",
+    parse_dates=True,
+).sort_index()
+
+gold_bh = INITIAL_CAPITAL * (
+    prices["GLD"] / prices["GLD"].iloc[0]
+)
+
+def standardize_start(series):
+    """Align curves to a common start date and normalize to 1.0."""
+    valid = series.dropna()
+    if valid.empty:
+        return series
+    first_valid = valid.index[0]
+    trimmed = valid[valid.index >= first_valid].copy()
+    return trimmed / trimmed.iloc[0]
+
+common_start = min(
+    strategy_equity.index.min(),
+    benchmark_equity.index.min(),
+    gold_bh.index.min(),
+)
+
+strategy_equity_std = standardize_start(
+    strategy_equity[strategy_equity.index >= common_start]
+)
+benchmark_equity_std = standardize_start(
+    benchmark_equity[benchmark_equity.index >= common_start]
+)
+gold_bh_std = standardize_start(
+    gold_bh[gold_bh.index >= common_start]
+)
+
 # Include starting capital when calculating drawdowns.
 strategy_with_start = pd.concat([
     pd.Series([INITIAL_CAPITAL], index=[
@@ -85,20 +120,26 @@ monthly_data.index = monthly_data.index.to_timestamp()
 plt.figure(figsize=(12, 6))
 
 plt.plot(
-    strategy_equity.index,
-    strategy_equity,
+    strategy_equity_std.index,
+    strategy_equity_std,
     label="Momentum Strategy",
 )
 
 plt.plot(
-    benchmark_equity.index,
-    benchmark_equity,
+    benchmark_equity_std.index,
+    benchmark_equity_std,
     label="SPY Benchmark",
 )
 
-plt.title("Equity Curve: Momentum Strategy vs SPY")
+plt.plot(
+    gold_bh_std.index,
+    gold_bh_std,
+    label="Gold (GLD) Buy & Hold",
+)
+
+plt.title("Standardized Equity Curve: Momentum Strategy vs SPY vs Gold")
 plt.xlabel("Date")
-plt.ylabel("Portfolio Value (USD)")
+plt.ylabel("Normalized Value (start = 1.0)")
 plt.legend()
 plt.grid(True, alpha=0.3)
 plt.tight_layout()

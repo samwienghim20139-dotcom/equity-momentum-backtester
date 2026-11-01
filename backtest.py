@@ -12,18 +12,57 @@ import pandas as pd
 
 from config import (
     TICKERS,
+    DIVERSIFICATION_ASSETS,
     BENCHMARK,
     LOOKBACK_DAYS,
     SKIP_RECENT_DAYS,
     TOP_N,
     INITIAL_CAPITAL,
     TRANSACTION_COST,
+    PORTFOLIO_ALLOCATION_PRESETS,
+    DEFAULT_ALLOCATION,
+    BUY_AND_HOLD,
 )
 
 
 DATA_FILE = Path("data/prices.csv")
 OUTPUT_DIR = Path("results")
 OUTPUT_DIR.mkdir(exist_ok=True)
+PORTFOLIO_ASSETS = TICKERS + DIVERSIFICATION_ASSETS
+
+
+def get_target_weights(selected, allocation_name=DEFAULT_ALLOCATION):
+    """Build a target portfolio weight vector for the selected names."""
+
+    allocation = PORTFOLIO_ALLOCATION_PRESETS.get(
+        allocation_name,
+        PORTFOLIO_ALLOCATION_PRESETS[DEFAULT_ALLOCATION],
+    )
+
+    weights = pd.Series(0.0, index=PORTFOLIO_ASSETS)
+
+    selected = list(selected)
+    if not selected:
+        return weights
+
+    equity_weight = allocation["equity"]
+    if equity_weight > 0:
+        equity_alloc = equity_weight / len(selected)
+        for ticker in selected:
+            if ticker in weights.index:
+                weights[ticker] = equity_alloc
+
+    if allocation["gold"] > 0 and "GLD" in weights.index:
+        weights["GLD"] = allocation["gold"]
+
+    if allocation["bond"] > 0 and "EDV" in weights.index:
+        weights["EDV"] = allocation["bond"]
+
+    total = weights.sum()
+    if total > 0:
+        weights = weights / total
+
+    return weights
 
 
 def load_prices():
@@ -40,7 +79,7 @@ def load_prices():
         parse_dates=True,
     ).sort_index()
 
-    required = TICKERS + [BENCHMARK]
+    required = TICKERS + DIVERSIFICATION_ASSETS + [BENCHMARK]
     missing = [ticker for ticker in required if ticker not in prices.columns]
 
     if missing:
@@ -78,11 +117,18 @@ def calculate_signals(prices):
     return month_end_signals
 
 
-def create_rebalance_schedule(signals, trading_dates):
+def create_rebalance_schedule(
+    signals,
+    trading_dates,
+    allocation_name=DEFAULT_ALLOCATION,
+    buy_and_hold=BUY_AND_HOLD,
+):
     """
     Select the top N stocks at month-end.
 
-    Execute each signal on the next available trading date.
+    Execute each signal on the next available trading date. If buy-and-hold
+    is enabled, only the first valid signal is used and the portfolio is then
+    held without further rebalancing.
     """
 
     schedule = {}
@@ -99,7 +145,6 @@ def create_rebalance_schedule(signals, trading_dates):
 
         position = date_positions[signal_date]
 
-        # We need a subsequent trading date to execute.
         if position + 1 >= len(trading_dates):
             continue
 
@@ -114,19 +159,19 @@ def create_rebalance_schedule(signals, trading_dates):
         if selected.empty:
             continue
 
-        # Equal-weight the selected stocks.
-        target_weights = pd.Series(
-            0.0,
-            index=TICKERS,
+        target_weights = get_target_weights(
+            selected.index,
+            allocation_name=allocation_name,
         )
-
-        target_weights.loc[selected.index] = 1.0 / len(selected)
 
         schedule[execution_date] = {
             "signal_date": signal_date,
             "weights": target_weights,
             "selected": list(selected.index),
         }
+
+        if buy_and_hold:
+            break
 
     return schedule
 
@@ -142,8 +187,8 @@ def run_backtest(prices, schedule):
     Transaction costs are deducted when trades are executed.
     """
 
-    stock_returns = (
-        prices[TICKERS]
+    asset_returns = (
+        prices[PORTFOLIO_ASSETS]
         .pct_change(fill_method=None)
         .fillna(0.0)
     )
@@ -158,8 +203,7 @@ def run_backtest(prices, schedule):
 
     dates = prices.index[prices.index >= first_execution]
 
-    # Start with no stock holdings.
-    weights = pd.Series(0.0, index=TICKERS)
+    weights = pd.Series(0.0, index=PORTFOLIO_ASSETS)
 
     portfolio_value = INITIAL_CAPITAL
 
@@ -168,24 +212,20 @@ def run_backtest(prices, schedule):
 
     for date in dates:
 
-        daily_stock_returns = stock_returns.loc[date]
+        daily_asset_returns = asset_returns.loc[date]
 
-        # 1. Calculate today's return using yesterday's holdings.
         gross_return = float(
-            (weights * daily_stock_returns).sum()
+            (weights * daily_asset_returns).sum()
         )
 
-        # 2. Allow weights to drift with market movements.
-        growth_factors = 1.0 + daily_stock_returns
-
+        growth_factors = 1.0 + daily_asset_returns
         updated_values = weights * growth_factors
 
         if updated_values.sum() > 0:
             drifted_weights = updated_values / updated_values.sum()
         else:
-            drifted_weights = pd.Series(0.0, index=TICKERS)
+            drifted_weights = pd.Series(0.0, index=PORTFOLIO_ASSETS)
 
-        # 3. Check whether today is a scheduled rebalance date.
         turnover = 0.0
         trading_cost = 0.0
 
@@ -193,7 +233,6 @@ def run_backtest(prices, schedule):
 
             target_weights = schedule[date]["weights"]
 
-            # Total traded notional as a fraction of portfolio value.
             turnover = float(
                 (target_weights - drifted_weights).abs().sum()
             )
@@ -210,13 +249,11 @@ def run_backtest(prices, schedule):
                 "transaction_cost": trading_cost,
             })
 
-            # New portfolio holdings take effect at today's close.
             weights = target_weights.copy()
 
         else:
             weights = drifted_weights.copy()
 
-        # 4. Deduct transaction costs from portfolio value.
         portfolio_value *= (
             (1.0 + gross_return)
             * (1.0 - trading_cost)
@@ -232,7 +269,6 @@ def run_backtest(prices, schedule):
             - 1.0
         )
 
-        # Benchmark starts at the same execution-date close.
         benchmark_daily_return = (
             0.0
             if date == first_execution

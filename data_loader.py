@@ -10,6 +10,7 @@ import yfinance as yf
 
 from config import (
     TICKERS,
+    DIVERSIFICATION_ASSETS,
     BENCHMARK,
     START_DATE,
     END_DATE,
@@ -24,7 +25,7 @@ DATA_DIR.mkdir(exist_ok=True)
 def download_prices():
     """Download adjusted daily closing prices."""
 
-    tickers = TICKERS + [BENCHMARK]
+    tickers = TICKERS + DIVERSIFICATION_ASSETS + [BENCHMARK]
 
     print("=" * 60)
     print("EQUITY MOMENTUM BACKTESTER")
@@ -132,7 +133,7 @@ def validate_prices(prices):
     print(invalid.to_string())
 
     # Check that every requested ticker was returned.
-    expected = set(TICKERS + [BENCHMARK])
+    expected = set(TICKERS + DIVERSIFICATION_ASSETS + [BENCHMARK])
     received = set(prices.columns)
 
     missing_tickers = sorted(expected - received)

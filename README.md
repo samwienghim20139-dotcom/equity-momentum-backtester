@@ -13,6 +13,12 @@ The frozen strategy is the Candidate B setup:
 - Execution: next trading day after the signal date
 - Transaction cost: 0.10% per dollar traded
 
+The framework also supports additional variants for research and optimization:
+
+- Buy-and-hold mode: the selected equity basket is created once and not rebalanced thereafter.
+- Diversified allocations: equity only, equity + gold, equity + bonds, or equity + gold + bonds.
+- Gold and long-duration U.S. bond ETFs: GLD and EDV.
+
 This configuration was selected as the final rule set after historical screening and then validated on untouched out-of-sample data.
 
 ## Key evidence
